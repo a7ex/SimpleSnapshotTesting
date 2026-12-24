@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compare images</title>
+<style>
+  :root { color-scheme:light dark; font:16px/1.45 system-ui,sans-serif }
+  body { max-width:110rem; margin:auto; padding:1rem 2vw 4rem }
+  fieldset { border:1px solid #8888; border-radius:.5rem; min-width:0; margin:0; padding:1rem }
+  .columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem }
+  label { display:inline-block; margin:.25rem .4rem .25rem 0 }
+  [hidden] { display:none !important }
+  input,select,button { font:inherit; max-width:100%; box-sizing:border-box }
+  button { cursor:pointer; padding:.25rem .65rem }
+  .path { width:min(100%,36rem) }
+  article { padding:1rem 0; border-top:1px solid #8888 }
+  h2,h3,p { overflow-wrap:anywhere }
+  figure { margin:0; min-width:0 }
+  img { display:block; max-width:100%; height:auto; margin:.5rem 0 }
+  figcaption { overflow-wrap:anywhere }
+  #error { color:light-dark(#a22115,#ffa397); white-space:pre-wrap }
+  #settings { border:0; padding:0 }
+  #quit { float:right; margin-top:.4rem }
+  #review { max-width:90rem; margin:auto }
+  #review nav, #choices { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem }
+  #review nav { padding:.6rem 0; border-bottom:1px solid #8888 }
+  #progress { margin-right:auto }
+  #choices { position:sticky; top:0; background:Canvas; padding:.6rem 0; z-index:1 }
+  #review button, #review select { font:inherit; padding:.4rem .7rem; border:1px solid #8888; border-radius:.45rem }
+  #review button[aria-pressed=true], #finish:enabled { background:#1359a0; color:white }
+  #review figure { text-align:center; display:grid; grid-row:span 2; grid-template-rows:subgrid }
+  #review #pair { row-gap:0 }
+  #review img { margin:.5rem auto; background:#999; cursor:zoom-in }
+  #review h2 { font-size:1.15rem; margin-bottom:.25rem }
+  #loadError { color:light-dark(#a22115,#ffa397) }
+  #paths { display:block; width:100%; box-sizing:border-box; margin:.75rem 0; padding:.7rem; font:14px/1.6 monospace }
+  #review summary { cursor:pointer; font-weight:600 }
+  kbd { font:inherit; font-weight:600 }
+  @media(max-width:650px){ #folders { grid-template-columns:1fr } }
+</style>
+<button id="quit" hidden>Quit</button>
+<h1>Compare images</h1>
+<form id="form">
+  <fieldset id="settings">
+    <div class="columns" id="folders"></div>
+    <p id="modeField"><label>View <select id="mode">
+      <option value="preview">Find false positives to replace</option>
+      <option value="compare">Compare all images</option>
+      <option value="review">Review one pair at a time</option>
+    </select></label></p>
+    <div id="lowerSettings">
+      <p>Only pairs above the lower limit and below the upper limit qualify for replacement. Pairs at or above the upper limit stay unchanged.</p>
+      <label>Lower limit method <select id="lowerMethod">
+        <option value="same">Same as upper limit</option>
+        <option value="magick" selected>ImageMagick · RMSE</option>
+      </select></label>
+      <label>Greater than <input id="low" type="number" step="any" min="0" value="0" required></label>
+    </div>
+    <p>
+      <label><span id="methodLabel"></span> <select id="method">
+        <option value="magick">ImageMagick · RMSE</option>
+        <option value="dssim">DSSIM</option>
+        <option value="perceptualdiff">PerceptualDiff · Yee</option>
+        <option value="vision" selected>Apple Vision · Scale Fit</option>
+        <option value="spatial">Spatial · SimpleSnapshotTesting</option>
+      </select></label>
+      <label id="thresholdField"><span id="highLabel"></span> <input id="threshold" type="number" step="any" min="0" value="0.01" required></label>
+      <button id="submit"></button>
+    </p>
+    <small id="hint"></small>
+  </fieldset>
+</form>
+<p id="status" role="status"></p><p id="error" role="alert"></p>
+<label id="allLabel"><input id="all" type="checkbox"> <span id="allText"></span></label>
+<button id="replace" hidden></button>
+<main id="results"></main>
+<section id="review" hidden>
+  <nav>
+    <strong id="progress" role="status"></strong>
+    <button id="settingsBack">New comparison</button>
+    <button id="prev">← Previous</button>
+    <button id="next">Next →</button>
+    <button id="finish" disabled>View results</button>
+  </nav>
+  <div id="pairView">
+    <h2 id="pairName"></h2>
+    <div id="choices">
+      <button id="falsePositive"><kbd>1</kbd> · False positive</button>
+      <button id="change"><kbd>2</kbd> · Actual change</button>
+      <button id="unsure"><kbd>3</kbd> · Unsure</button>
+      <button id="toggle">Toggle left image (Space)</button>
+    </div>
+    <p id="loadError" role="alert" hidden>Could not load an image. Check the original files and restart the comparison.</p>
+    <div id="pair" class="columns"></div>
+    <p>Use the arrow keys to navigate. Press Space to switch between the two images on the left.
+       Click an image to open the original. Reviewing images does not modify any files.</p>
+  </div>
+  <div id="report" hidden>
+    <h2>Review results</h2>
+    <p id="counts"></p>
+    <details id="pathList">
+      <summary>List file paths</summary>
+      <label>Classification <select id="category">
+        <option value="all">All classifications</option>
+        <option value="falsePositive">False positive</option>
+        <option value="change">Actual change</option>
+        <option value="unsure">Unsure</option>
+      </select></label>
+      <label>Folder <select id="side">
+        <option value="both">Both folders</option>
+        <option value="left">Folder 1 · left</option>
+        <option value="right">Folder 2 · right</option>
+      </select></label>
+      <p id="pathCount"></p>
+      <textarea id="paths" aria-label="Full image paths" rows="12" readonly wrap="off"></textarea>
+      <button id="copyPaths">Copy paths</button>
+      <span id="copyStatus" role="status"></span>
+    </details>
+    <p><button id="edit">Edit classifications</button></p>
+  </div>
+</section>
+<script src="/review.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const thresholds = {magick:"0", dssim:"0", perceptualdiff:"0.01", vision:"0.01"};
+const hints = {
+  magick:"Normalized RMSE: 0 means identical, 1 means maximum error.",
+  dssim:"DSSIM: 0 means no measurable difference. Scores can exceed 1.",
+  perceptualdiff:"Fraction of pixels with a perceptible difference: 0.01 means 1%. Requires an installed perceptualdiff executable.",
+  vision:"Apple Vision feature print distance (revision 2, Scale Fit). Smaller means more similar. Start with 0.01; this is not a percentage.",
+  spatial:"Fixed rules: flag a channel difference above 80, or differences above 20 in 32 consecutive pixels or 40 pixels in any 8 × 8 area."
+};
+let rows = null, busy = false;
+const preview = () => $("mode").value === "preview";
+const reviewing = () => $("mode").value === "review";
+const spatial = () => $("method").value === "spatial";
+if ("__REVIEW_ONLY__" === "true") {
+  $("mode").value = "review";
+  $("modeField").hidden = true;
+  document.title = document.querySelector("h1").textContent = "Review image pairs";
+  enableReviewShutdown();
+}
+function el(tag, text) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+async function api(path, data, keepalive=false) {
+  const res = await fetch(path, {method:"POST", keepalive, headers:{"Content-Type":"application/json","X-Session":"__TOKEN__"},body:JSON.stringify(data)});
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+function clear() {
+  $("replace").hidden = true;
+  rows = null; $("results").replaceChildren(); $("status").textContent = ""; $("error").textContent = "";
+}
+async function execute(action) {
+  if (busy) return;
+  busy = true; $("settings").disabled = true; $("results").inert = true; $("all").disabled = true;
+  $("error").textContent = "";
+  try { await action(); } catch (e) { $("error").textContent = e.message; }
+  finally { busy = false; $("settings").disabled = false; $("results").inert = false; $("all").disabled = false; }
+}
+for (const [side,title] of [["left","Folder 1 · left"],["right","Folder 2 · right"]]) {
+  const box = el("fieldset"); box.append(el("legend",title));
+  for (const [suffix,text] of [["","Folder path"],["Prefix","Prefix to ignore"],["Suffix","Suffix to ignore before the extension"]]) {
+    const label = el("label",text+" "), input = el("input");
+    input.id = side+suffix; input.addEventListener("input",clear);
+    label.append(input); box.append(label);
+    if (!suffix) {
+      input.required = true; input.className = "path";
+      const choose = el("button","Choose folder…"); choose.type = "button";
+      choose.onclick = () => execute(async () => {
+        const path = await api("/folder",{}); if (path) { input.value = path; clear(); }
+      });
+      box.append(choose,el("br"));
+    }
+  }
+  $("folders").append(box);
+}
+function methodChanged() {
+  $("threshold").value = thresholds[$("method").value] ?? "";
+  modeChanged();
+}
+function modeChanged() {
+  clear();
+  const range = preview() && !spatial();
+  $("lowerSettings").hidden = $("low").disabled = !range;
+  $("thresholdField").hidden = $("threshold").disabled = spatial();
+  $("allLabel").hidden = preview() || reviewing();
+  $("allText").textContent = spatial() ? "Include identical and tolerated pairs" : "Include pairs below the threshold or with no measurable difference";
+  $("methodLabel").textContent = range ? "Upper limit method" : "Method";
+  $("highLabel").textContent = range ? "Less than" : "Threshold";
+  $("hint").textContent = hints[$("method").value];
+  if (preview() && spatial()) $("hint").textContent += " Only non-identical pairs within tolerance qualify for replacement.";
+  $("submit").textContent = preview() ? "Show candidates" : reviewing() ? "Start comparison" : "Compare";
+}
+$("mode").onchange = modeChanged;
+$("method").onchange = methodChanged; methodChanged();
+$("lowerMethod").onchange = $("low").oninput = clear;
+function figure(row,side,lazy=true) {
+  const image = row[side], fig = el("figure");
+  if (!image) { fig.append(el("figcaption","No matching image")); return fig; }
+  const label = side === "left" ? "Folder 1" : "Folder 2";
+  fig.append(el("figcaption",`${label}: ${image.path}${image.size ? " · "+image.size+" px" : ""}`));
+  const img = el("img"); if (lazy) img.loading = "lazy"; img.alt = image.path; img.src = "/image/"+image.id;
+  const link = el("a"); link.href = img.src; link.target = "_blank"; link.rel = "noopener"; link.append(img);
+  fig.append(link); return fig;
+}
+function updateSelection() {
+  const n = rows.filter(row => row.selected).length;
+  $("replace").textContent = `Replace selected images in Folder 1 (${n})`;
+  $("replace").disabled = !n;
+}
+$("replace").onclick = () => {
+  if (busy || !rows) return;
+  const ids = rows.filter(row => row.selected).map(row => row.left.id);
+  if (!ids.length || !confirm(`Move the selected originals (${ids.length}) from Folder 1 to the Trash and replace them with copies from Folder 2?`)) return;
+  execute(async () => {
+    try {
+      const count = await api("/replace",{ids});
+      rows = rows.filter(row => !row.selected); render();
+      $("status").textContent = `Replaced: ${count} · Remaining candidates: ${rows.length}`;
+    } catch (error) { clear(); throw error; }
+  });
+};
+function differs(row, threshold) {
+  if (row.spatial) return !row.spatial.isTolerated;
+  return row.score === null || (row.score > 0 && row.score >= threshold);
+}
+function render() {
+  if (!rows) return;
+  const threshold = $("threshold").valueAsNumber;
+  $("results").replaceChildren();
+  if (!spatial() && (!Number.isFinite(threshold) || threshold < 0)) { $("status").textContent = "Enter a threshold of 0 or higher."; return; }
+  if (reviewing()) {
+    const paired = rows.filter(row => row.left && row.right);
+    const queue = paired.filter(row => differs(row,threshold));
+    $("status").textContent = `Pairs flagged: ${queue.length} of ${paired.length} · Unmatched images: ${rows.length-paired.length}`;
+    if (queue.length) startReview(queue);
+    return;
+  }
+  const pairs = el("section"), singles = el("section"); let count = 0, different = 0, single = 0;
+  for (const row of rows) {
+    if (!row.left && !row.right) continue;
+    const pair = row.left && row.right;
+    let reason = "";
+    if (!pair) {
+      single++;
+    } else if (preview() && !row.spatial) {
+      reason = ` · ${$("method").selectedOptions[0].text}: ${row.score}`;
+      if ($("lowerMethod").value !== "same" && $("lowerMethod").value !== $("method").value)
+        reason += ` · RMSE: ${row.lowerScore}`;
+    } else {
+      const differentPair = differs(row,threshold);
+      if (!preview()) {
+        count++;
+        if (differentPair) different++; else if (!$("all").checked) continue;
+      }
+      if (row.spatial) {
+        const {peak, longestRun, densestBlock} = row.spatial;
+        const label = peak === 0 ? "identical" : differentPair ? "different" : "tolerated";
+        reason = ` · ${label} · peak ${peak} · longest run ${longestRun} · densest 8 × 8 area ${densestBlock}/64`;
+      } else {
+        reason = row.score === null ? " · different pixel dimensions" : ` · ${differentPair ? "different" : "treated as identical"} · ${row.score.toLocaleString("en-US",{maximumSignificantDigits:9})}`;
+      }
+    }
+    const article = el("article"), grid = el("div"); grid.className = "columns";
+    article.append(el("h3",row.name+reason));
+    if (preview()) {
+      const label = el("label"), box = el("input"); box.type = "checkbox"; box.checked = row.selected;
+      box.onchange = () => { row.selected = box.checked; updateSelection(); };
+      label.append(box," Replace the left image with the right image"); article.append(label);
+    }
+    grid.append(figure(row,"left"),figure(row,"right")); article.append(grid);
+    (pair ? pairs : singles).append(article);
+  }
+  $("status").textContent = `Pairs flagged: ${different} of ${count} · Unmatched images: ${single}`;
+  if (preview()) {
+    $("status").textContent = `Replacement candidates: ${rows.length}`;
+    $("replace").hidden = !rows.length; updateSelection();
+  }
+  if (pairs.childElementCount) $("results").append(el("h2","Image pairs"),pairs);
+  if (single) $("results").append(el("h2","Unmatched images"),singles);
+}
+$("all").onchange = render;
+$("threshold").oninput = () => {
+  if ($("threshold").validity.valid) thresholds[$("method").value] = $("threshold").value;
+  if (preview() || reviewing()) clear(); else render();
+};
+$("form").onsubmit = event => {
+  event.preventDefault();
+  execute(async () => {
+    clear(); $("status").textContent = "Comparing images…";
+    const data = {};
+    for (const id of ["left","right","leftPrefix","rightPrefix","leftSuffix","rightSuffix","method"]) data[id] = $(id).value;
+    if (preview() && spatial()) data.lowerMethod = "spatial";
+    else if (preview()) Object.assign(data,{low:$("low").value, high:$("threshold").value,
+      lowerMethod:$("lowerMethod").value === "same" ? data.method : $("lowerMethod").value});
+    try { rows = await api("/compare",data); rows.forEach(row => row.selected = true); }
+    finally { $("status").textContent = ""; }
+    render();
+  });
+};
+</script>
+</html>
